@@ -1,0 +1,5 @@
+# Generated Eclipse launch settings can contain absolute user paths.
+*.launch
+
+# Local benchmark output
+/benchmark-output/
