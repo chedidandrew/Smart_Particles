@@ -6,7 +6,7 @@ This repository contains the source code for **Smart Particles**, a lightweight 
 
 ## Minecraft 26.4 port
 
-[Fabric 1.17.0](./Fabric/Smart_Particles_26.4_Fabric) and [NeoForge 26.4.0](./NeoForge/Smart_Particles_26.4_NeoForge) target Minecraft 26.4 and Java 25. Both keep the 5,000-particle default and Smart Camera Culling enabled. See the [26.4 validation record](./docs/minecraft-26.4-port.md).
+[Fabric 1.17.1](./Fabric/Smart_Particles_26.4_Fabric) and [NeoForge 26.4.1](./NeoForge/Smart_Particles_26.4_NeoForge) target Minecraft 26.4 and Java 25. Both keep the 5,000-particle default and Smart Camera Culling enabled. See the [CPU benchmarks](./benchmarks/26.4/README.md) and [26.4 validation record](./docs/minecraft-26.4-port.md).
 
 ## Minecraft 26.3 port
 

@@ -1,5 +1,18 @@
 # Minecraft 26.4 port
 
+## Performance update
+
+Fabric 1.17.1 and NeoForge 26.4.1 passed compilation, client startup and settings screen checks. The [benchmark report](../benchmarks/26.4/README.md) covers CPU timings, randomized priority checks and culling intervals. The gameplay tests below apply to the original port.
+
+### Updated JAR checksums (SHA-256)
+
+```text
+c193278f525b74eee6b8e81e8abc0126f3e840e114e2d45c0b1cc37c4b6f85f5  smart_particles+mc26.4-1.17.1.jar
+39e7752edfa2a13d4dc33d019c9fbba124b7a626ba728f99e78c166f90b7ff75  smart_particles-26.4.1.jar
+```
+
+## Original port
+
 Both projects target Minecraft 26.4 and Java 25.
 
 | Component | Fabric | NeoForge |

@@ -2,6 +2,13 @@
 
 All notable source, build, compatibility, validation, and performance changes are recorded here.
 
+## Minecraft 26.4 performance update — Fabric 1.17.1 and NeoForge 26.4.1
+
+- Smart Camera Culling checks less often in lighter scenes. Offscreen particles can linger up to nine extra ticks. The particle cap still applies every tick.
+- Large bursts now use bulk removal, smaller selection heaps and reusable buffers. Existing settings and defaults are preserved. No new dependencies or background threads.
+- Compared with Fabric 1.17.0 and NeoForge 26.4.0, the particle-management code took about 47–48% less time at 10,000 visible particles and 53% less at 16,000 with half behind the camera. At 200 visible particles it took about 85% less time.
+- At 5,000 fully visible particles, the code took 4–9% longer, under one extra microsecond per tick. These [isolated Java benchmarks](./benchmarks/26.4/README.md) measure particle management only. In-game FPS and GPU usage were not measured.
+
 ## Unreleased
 
 - Added Minecraft 26.4 support for Fabric and NeoForge. Updated particle count tracking and settings screen rendering for the new Minecraft APIs. Particle priorities, configuration files, and defaults remain unchanged.

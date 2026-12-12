@@ -19,14 +19,10 @@ import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 import sp.SPConfig;
+import sp.ParticleSelection;
 
-import java.util.Arrays;
-import java.util.Collections;
-import java.util.IdentityHashMap;
-import java.util.Iterator;
 import java.util.Map;
 import java.util.Queue;
-import java.util.Set;
 
 @Mixin(ParticleEngine.class)
 public abstract class ParticleManagerMixin {
@@ -46,11 +42,9 @@ public abstract class ParticleManagerMixin {
     private Reference2IntOpenHashMap<ParticleLimit> trackedParticleCounts;
 
     @Unique
-    private Particle[] smartparticles$heapParticles;
+    private final ParticleSelection smartparticles$selection = new ParticleSelection();
     @Unique
-    private double[] smartparticles$heapScores;
-    @Unique
-    private Set<Particle> smartparticles$keep;
+    private int smartparticles$elapsed = Integer.MAX_VALUE;
     @Unique
     private final Vector3f smartparticles$forward = new Vector3f();
     @Unique
@@ -67,26 +61,38 @@ public abstract class ParticleManagerMixin {
 
         LocalPlayer player = client.player;
         if (player == null) {
-            smartparticles$releaseOversizedBuffers(limit);
+            smartparticles$elapsed = Integer.MAX_VALUE;
+            smartparticles$selection.trim(limit);
             return;
         }
 
         int total = smartparticles$countParticles();
         if (total == 0) {
-            smartparticles$releaseOversizedBuffers(limit);
+            smartparticles$elapsed = Integer.MAX_VALUE;
+            smartparticles$selection.trim(limit);
             return;
         }
 
         if (limit == 0) {
             smartparticles$clearAllParticles();
-            smartparticles$releaseOversizedBuffers(0);
+            smartparticles$elapsed = Integer.MAX_VALUE;
+            smartparticles$selection.trim(0);
             return;
         }
 
-        if (!smartCulling && total <= limit) {
-            smartparticles$releaseOversizedBuffers(limit);
-            return;
+        if (total <= limit) {
+            smartparticles$selection.trim(limit);
+            if (!smartCulling) {
+                smartparticles$elapsed = Integer.MAX_VALUE;
+                return;
+            }
+            int interval = total <= 250 ? 10 : total <= 1000 ? 5 : total <= 2500 ? 2 : 1;
+            if (smartparticles$elapsed < interval - 1) {
+                smartparticles$elapsed++;
+                return;
+            }
         }
+        smartparticles$elapsed = 0;
 
         Camera camera = ((GameRendererAccessor) (Object) client.gameRenderer).smartparticles$getMainCamera();
         Vec3 cameraPosition = camera.position();
@@ -110,24 +116,86 @@ public abstract class ParticleManagerMixin {
                 ? SMARTPARTICLES_WEATHER_PROTECTION_DISTANCE_SQ
                 : SMARTPARTICLES_CLEAR_PROTECTION_DISTANCE_SQ;
 
-        if (smartCulling && total <= limit) {
-            smartparticles$cullOutsideCamera(
-                    playerX, playerY, playerZ,
+        if (total <= limit) {
+            smartparticles$cullOutsideCamera(playerX, playerY, playerZ,
                     cameraPosition.x, cameraPosition.y, cameraPosition.z,
-                    directionX, directionY, directionZ,
-                    protectionDistanceSq, this.smartparticles$cachedFrustumThresholdSq
-            );
-            smartparticles$releaseOversizedBuffers(limit);
+                    directionX, directionY, directionZ, protectionDistanceSq, smartparticles$cachedFrustumThresholdSq);
             return;
         }
 
-        smartparticles$selectBestParticles(
-                limit, smartCulling,
-                playerX, playerY, playerZ,
-                cameraPosition.x, cameraPosition.y, cameraPosition.z,
-                directionX, directionY, directionZ,
-                protectionDistanceSq, this.smartparticles$cachedFrustumThresholdSq
-        );
+        ParticleSelection selection = smartparticles$selection;
+        selection.begin(total, limit);
+        for (ParticleGroup<?> group : this.particles.values()) {
+            if (group == null || group.isEmpty()) continue;
+            Queue<Particle> queue = smartparticles$getParticles(group);
+            // ArrayDeque.removeIf compacts survivors once, even for scattered removals.
+            queue.removeIf(particle -> {
+                if (particle == null) return true;
+                SPAccessor accessor = (SPAccessor) particle;
+                double x = accessor.smartparticles$getX();
+                double y = accessor.smartparticles$getY();
+                double z = accessor.smartparticles$getZ();
+                double dx = x - playerX;
+                double dy = y - playerY;
+                double dz = z - playerZ;
+                double distanceSq = dx * dx + dy * dy + dz * dz;
+                boolean inside = distanceSq <= protectionDistanceSq || smartparticles$isInsideCameraCone(
+                        x, y, z, cameraPosition.x, cameraPosition.y, cameraPosition.z,
+                        directionX, directionY, directionZ, this.smartparticles$cachedFrustumThresholdSq);
+                if (smartCulling && !inside) return smartparticles$discard(particle);
+                selection.offer(inside ? distanceSq : distanceSq + SMARTPARTICLES_OFFSCREEN_PENALTY);
+                return false;
+            });
+        }
+        if (selection.finish()) {
+            // Both passes traverse the same groups and surviving queue entries in order.
+            for (ParticleGroup<?> group : this.particles.values()) {
+                if (group != null && !group.isEmpty()) {
+                    smartparticles$getParticles(group).removeIf(p -> selection.dropNext() && smartparticles$discard(p));
+                }
+            }
+        }
+    }
+
+    @Unique
+    private void smartparticles$cullOutsideCamera(double playerX, double playerY, double playerZ,
+            double cameraX, double cameraY, double cameraZ, double directionX, double directionY,
+            double directionZ, double protectionDistanceSq, double threshold) {
+        for (ParticleGroup<?> group : this.particles.values()) {
+            if (group == null || group.isEmpty()) continue;
+            Queue<Particle> queue = smartparticles$getParticles(group);
+            // Most queues are entirely visible. Only compact after finding a rejection.
+            for (Particle particle : queue) {
+                if (particle == null || smartparticles$outside(particle, playerX, playerY, playerZ,
+                        cameraX, cameraY, cameraZ, directionX, directionY, directionZ, protectionDistanceSq, threshold)) {
+                    queue.removeIf(p -> p == null || (smartparticles$outside(p, playerX, playerY, playerZ,
+                            cameraX, cameraY, cameraZ, directionX, directionY, directionZ, protectionDistanceSq, threshold)
+                            && smartparticles$discard(p)));
+                    break;
+                }
+            }
+        }
+    }
+
+    @Unique
+    private static boolean smartparticles$outside(Particle particle, double playerX, double playerY, double playerZ,
+            double cameraX, double cameraY, double cameraZ, double directionX, double directionY,
+            double directionZ, double protectionDistanceSq, double threshold) {
+        SPAccessor accessor = (SPAccessor) particle;
+        double x = accessor.smartparticles$getX();
+        double y = accessor.smartparticles$getY();
+        double z = accessor.smartparticles$getZ();
+        double dx = x - playerX, dy = y - playerY, dz = z - playerZ;
+        return dx * dx + dy * dy + dz * dz > protectionDistanceSq
+                && !smartparticles$isInsideCameraCone(x, y, z, cameraX, cameraY, cameraZ,
+                        directionX, directionY, directionZ, threshold);
+    }
+
+    @Unique
+    private boolean smartparticles$discard(Particle particle) {
+        particle.remove();
+        smartparticles$decrementGroupCount(particle);
+        return true;
     }
 
     @Unique
@@ -148,163 +216,12 @@ public abstract class ParticleManagerMixin {
                 continue;
             }
 
-            Iterator<Particle> iterator = smartparticles$getParticles(group).iterator();
-            while (iterator.hasNext()) {
-                Particle particle = iterator.next();
-                iterator.remove();
-                if (particle != null) {
-                    particle.remove();
-                    smartparticles$decrementGroupCount(particle);
-                }
+            Queue<Particle> queue = smartparticles$getParticles(group);
+            for (Particle particle : queue) {
+                if (particle != null) smartparticles$discard(particle);
             }
+            queue.clear();
         }
-    }
-
-    @Unique
-    private void smartparticles$cullOutsideCamera(
-            double playerX, double playerY, double playerZ,
-            double cameraX, double cameraY, double cameraZ,
-            double directionX, double directionY, double directionZ,
-            double protectionDistanceSq, double frustumThresholdSq
-    ) {
-        for (ParticleGroup<?> group : this.particles.values()) {
-            if (group == null || group.isEmpty()) {
-                continue;
-            }
-
-            Iterator<Particle> iterator = smartparticles$getParticles(group).iterator();
-            while (iterator.hasNext()) {
-                Particle particle = iterator.next();
-                if (particle == null) {
-                    iterator.remove();
-                    continue;
-                }
-
-                SPAccessor accessor = (SPAccessor) particle;
-                double x = accessor.smartparticles$getX();
-                double y = accessor.smartparticles$getY();
-                double z = accessor.smartparticles$getZ();
-
-                double dx = x - playerX;
-                double dy = y - playerY;
-                double dz = z - playerZ;
-                double distanceSq = dx * dx + dy * dy + dz * dz;
-
-                if (distanceSq > protectionDistanceSq
-                        && !smartparticles$isInsideCameraCone(
-                        x, y, z,
-                        cameraX, cameraY, cameraZ,
-                        directionX, directionY, directionZ,
-                        frustumThresholdSq)) {
-                    iterator.remove();
-                    particle.remove();
-                    smartparticles$decrementGroupCount(particle);
-                }
-            }
-        }
-    }
-
-    @Unique
-    private void smartparticles$selectBestParticles(
-            int limit, boolean smartCulling,
-            double playerX, double playerY, double playerZ,
-            double cameraX, double cameraY, double cameraZ,
-            double directionX, double directionY, double directionZ,
-            double protectionDistanceSq, double frustumThresholdSq
-    ) {
-        smartparticles$ensureBufferCapacity(limit);
-        Particle[] heapParticles = this.smartparticles$heapParticles;
-        double[] heapScores = this.smartparticles$heapScores;
-        int heapSize = 0;
-        boolean replacedHeapEntry = false;
-
-        for (ParticleGroup<?> group : this.particles.values()) {
-            if (group == null || group.isEmpty()) {
-                continue;
-            }
-
-            Iterator<Particle> iterator = smartparticles$getParticles(group).iterator();
-            while (iterator.hasNext()) {
-                Particle particle = iterator.next();
-                if (particle == null) {
-                    iterator.remove();
-                    continue;
-                }
-
-                SPAccessor accessor = (SPAccessor) particle;
-                double x = accessor.smartparticles$getX();
-                double y = accessor.smartparticles$getY();
-                double z = accessor.smartparticles$getZ();
-
-                double dx = x - playerX;
-                double dy = y - playerY;
-                double dz = z - playerZ;
-                double distanceSq = dx * dx + dy * dy + dz * dz;
-                boolean protectedParticle = distanceSq <= protectionDistanceSq;
-                boolean insideCamera = protectedParticle || smartparticles$isInsideCameraCone(
-                        x, y, z,
-                        cameraX, cameraY, cameraZ,
-                        directionX, directionY, directionZ,
-                        frustumThresholdSq
-                );
-
-                if (smartCulling && !insideCamera) {
-                    iterator.remove();
-                    particle.remove();
-                    smartparticles$decrementGroupCount(particle);
-                    continue;
-                }
-
-                double score = distanceSq;
-                if (!smartCulling && !insideCamera) {
-                    score += SMARTPARTICLES_OFFSCREEN_PENALTY;
-                }
-
-                if (heapSize < limit) {
-                    heapParticles[heapSize] = particle;
-                    heapScores[heapSize] = score;
-                    smartparticles$heapSiftUp(heapParticles, heapScores, heapSize);
-                    heapSize++;
-                } else if (score < heapScores[0]) {
-                    heapParticles[0] = particle;
-                    heapScores[0] = score;
-                    smartparticles$heapSiftDown(heapParticles, heapScores, heapSize, 0);
-                    replacedHeapEntry = true;
-                } else {
-                    iterator.remove();
-                    particle.remove();
-                    smartparticles$decrementGroupCount(particle);
-                }
-            }
-        }
-
-        if (replacedHeapEntry) {
-            Set<Particle> keep = this.smartparticles$keep;
-            for (int index = 0; index < heapSize; index++) {
-                keep.add(heapParticles[index]);
-            }
-
-            for (ParticleGroup<?> group : this.particles.values()) {
-                if (group == null || group.isEmpty()) {
-                    continue;
-                }
-
-                Iterator<Particle> iterator = smartparticles$getParticles(group).iterator();
-                while (iterator.hasNext()) {
-                    Particle particle = iterator.next();
-                    if (particle == null) {
-                        iterator.remove();
-                    } else if (!keep.contains(particle)) {
-                        iterator.remove();
-                        particle.remove();
-                        smartparticles$decrementGroupCount(particle);
-                    }
-                }
-            }
-            keep.clear();
-        }
-
-        Arrays.fill(heapParticles, 0, heapSize, null);
     }
 
     @Unique
@@ -332,38 +249,6 @@ public abstract class ParticleManagerMixin {
     }
 
     @Unique
-    private void smartparticles$ensureBufferCapacity(int limit) {
-        int shrinkThreshold = Math.max(8192, limit * 4);
-        if (this.smartparticles$heapParticles == null
-                || this.smartparticles$heapParticles.length < limit
-                || this.smartparticles$heapParticles.length > shrinkThreshold) {
-            this.smartparticles$heapParticles = new Particle[limit];
-            this.smartparticles$heapScores = new double[limit];
-            this.smartparticles$keep = Collections.newSetFromMap(new IdentityHashMap<>(limit));
-        } else {
-            this.smartparticles$keep.clear();
-        }
-    }
-
-    @Unique
-    private void smartparticles$releaseOversizedBuffers(int limit) {
-        if (this.smartparticles$heapParticles == null) {
-            return;
-        }
-
-        int shrinkThreshold = Math.max(8192, limit * 4);
-        if (this.smartparticles$heapParticles.length > shrinkThreshold) {
-            Arrays.fill(this.smartparticles$heapParticles, null);
-            this.smartparticles$heapParticles = null;
-            this.smartparticles$heapScores = null;
-            if (this.smartparticles$keep != null) {
-                this.smartparticles$keep.clear();
-                this.smartparticles$keep = null;
-            }
-        }
-    }
-
-    @Unique
     private void smartparticles$decrementGroupCount(Particle particle) {
         particle.getParticleLimit().ifPresent(limit -> {
             int current = this.trackedParticleCounts.getInt(limit);
@@ -373,49 +258,5 @@ public abstract class ParticleManagerMixin {
                 this.trackedParticleCounts.put(limit, current - 1);
             }
         });
-    }
-
-    @Unique
-    private static void smartparticles$heapSiftUp(Particle[] particles, double[] scores, int index) {
-        while (index > 0) {
-            int parent = (index - 1) >>> 1;
-            if (scores[parent] >= scores[index]) {
-                return;
-            }
-            smartparticles$swap(particles, scores, parent, index);
-            index = parent;
-        }
-    }
-
-    @Unique
-    private static void smartparticles$heapSiftDown(
-            Particle[] particles, double[] scores, int size, int index
-    ) {
-        while (true) {
-            int left = (index << 1) + 1;
-            if (left >= size) {
-                return;
-            }
-
-            int right = left + 1;
-            int largest = right < size && scores[right] > scores[left] ? right : left;
-            if (scores[index] >= scores[largest]) {
-                return;
-            }
-
-            smartparticles$swap(particles, scores, index, largest);
-            index = largest;
-        }
-    }
-
-    @Unique
-    private static void smartparticles$swap(Particle[] particles, double[] scores, int first, int second) {
-        Particle particle = particles[first];
-        particles[first] = particles[second];
-        particles[second] = particle;
-
-        double score = scores[first];
-        scores[first] = scores[second];
-        scores[second] = score;
     }
 }
