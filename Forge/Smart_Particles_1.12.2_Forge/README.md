@@ -8,6 +8,13 @@
 
 ---
 
+## 12.02.10 • Weather compatibility
+
+- Camera checks use the render entity’s world position plus its camera offset. Previously, turning away from the world origin could cause visible particles to disappear.
+- Smart Camera Culling preserves weather effects from Particle Rain Backport in Minecraft’s particle queues. These particles still count toward the global limit. Effects managed in a separate renderer remain under that mod’s control.
+- The nearby protection radius expands from 4 to about 22.6 blocks during rain and thunderstorms. This can keep more nearby effects active during weather.
+- Below or at the cap, the mod skips allocating the selection heap and identity set. The default cap stays at 5,000.
+
 ## Features
 
 * **Smart culling:** When the limit is reached, the mod removes particles **farthest from the player** to make room for new nearby particles.
@@ -42,7 +49,7 @@
 
 Smart Particles uses Reflection to access Minecraft’s internal particle list. Each tick:
 
-1. If **Smart Camera Culling** is enabled, particles outside the view frustum are removed immediately.
+1. If **Smart Camera Culling** is enabled, eligible particles outside the camera view are removed. Nearby particles and Particle Rain effects are protected from this step.
 2. If the total particle count still exceeds the limit:
     * Measure distance from the player to each active particle
     * Identify the farthest particles

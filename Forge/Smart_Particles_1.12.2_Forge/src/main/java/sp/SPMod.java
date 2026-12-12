@@ -2,6 +2,7 @@ package sp;
 
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.entity.EntityPlayerSP;
+import net.minecraft.entity.Entity;
 import net.minecraft.client.particle.Particle;
 import net.minecraft.client.particle.ParticleManager;
 import net.minecraft.client.renderer.ActiveRenderInfo;
@@ -25,6 +26,14 @@ public class SPMod {
     public static final String MODID = "smartparticles";
     public static final String NAME = "Smart Particles";
     public static final String VERSION = "@VERSION@";
+
+    // Older Particle Rain Backport versions spawn weather in vanilla queues.
+    // Keep those effects alive across camera turns without requiring the mod.
+    private static boolean isWeatherParticle(Particle particle) {
+        String name = particle.getClass().getName();
+        return name.startsWith("org.thekryzzz.particlerain.particle.")
+            || name.startsWith("com.thekryzzz.particlerain.particle.");
+    }
 
     // Reflection Fields
     private static final String FX_LAYERS_SRG = "field_78876_b";
@@ -73,24 +82,18 @@ public class SPMod {
             return;
         }
 
-        // 1. Calculate total
-        if (!smartCulling) {
-            int total = 0;
-            for (ArrayDeque<Particle>[] layer : fxLayers) {
-                for (ArrayDeque<Particle> queue : layer) {
-                    total += queue.size();
-                }
-            }
-            if (total <= limit) return;
+        int total = 0;
+        for (ArrayDeque<Particle>[] layer : fxLayers) {
+            for (ArrayDeque<Particle> queue : layer) total += queue.size();
         }
+        if (total == 0 || (!smartCulling && total <= limit)) return;
 
         EntityPlayerSP player = client.player;
-        
-        // Use ActiveRenderInfo to get the actual camera position (handles third person offset)
-        Vec3d camPos = ActiveRenderInfo.getCameraPosition();
-        
-        // Handle view direction: In third person front (2), the camera looks opposite to the player
-        Vec3d camDir = player.getLook(1.0F);
+        Entity view = client.getRenderViewEntity();
+        if (view == null) view = player;
+        // getCameraPosition() alone is only an offset in 1.12.2.
+        Vec3d camPos = ActiveRenderInfo.projectViewFromEntity(view, 1.0);
+        Vec3d camDir = view.getLook(1.0F);
         if (client.gameSettings.thirdPersonView == 2) {
             camDir = camDir.scale(-1.0);
         }
@@ -103,14 +106,18 @@ public class SPMod {
         final double py = player.posY;
         final double pz = player.posZ;
 
-        final Particle[] heapParticles = new Particle[limit];
-        final double[] heapScores = new double[limit];
+        final double protectionSq = player.world.isRaining() || player.world.isThundering() ? 512.0 : 16.0;
+        final boolean overLimit = total > limit;
+        final Particle[] heapParticles = overLimit ? new Particle[limit] : null;
+        final double[] heapScores = overLimit ? new double[limit] : null;
         int heapSize = 0;
 
         // Iterate particles
         for (ArrayDeque<Particle>[] layer : fxLayers) {
             for (ArrayDeque<Particle> queue : layer) {
-                for (Particle p : queue) {
+                Iterator<Particle> particles = queue.iterator();
+                while (particles.hasNext()) {
+                    Particle p = particles.next();
                     try {
 
                         double pX = fieldPosX.getDouble(p);
@@ -125,8 +132,7 @@ public class SPMod {
 
                         boolean inFrustum = false;
 
-                        // Protection Radius: Particles within 4 blocks (16.0 sq) are always considered "in frustum"
-                        if (distSq <= 16.0) {
+                        if (distSq <= protectionSq) {
                             inFrustum = true;
                         } else {
                             // Standard Frustum Check relative to Camera
@@ -144,7 +150,14 @@ public class SPMod {
                             }
                         }
 
-                        if (smartCulling && !inFrustum) continue;
+                        if (smartCulling && !inFrustum && !isWeatherParticle(p)) {
+                            if (!overLimit) {
+                                particles.remove();
+                                p.setExpired();
+                            }
+                            continue;
+                        }
+                        if (!overLimit) continue;
 
                         double score = distSq;
                         if (!smartCulling && !inFrustum) {
@@ -162,12 +175,13 @@ public class SPMod {
                             heapSiftDown(heapParticles, heapScores, heapSize, 0);
                         }
                     } catch (IllegalAccessException e) {
-
+                        return;
                     }
                 }
             }
         }
 
+        if (!overLimit) return;
         Set<Particle> keep = Collections.newSetFromMap(new IdentityHashMap<>());
         for (int i = 0; i < heapSize; i++) {
             keep.add(heapParticles[i]);
