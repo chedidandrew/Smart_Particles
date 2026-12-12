@@ -4,6 +4,10 @@ This repository contains the source code for **Smart Particles**, a lightweight 
 
 **Mod Summary:** Smart Particles caps the total particle count to maintain stable FPS. Instead of blocking new particles randomly, it intelligently removes particles that are less important to the player, prioritizing nearby and visible effects.
 
+## Minecraft 26.4 port
+
+[Fabric 1.17.0](./Fabric/Smart_Particles_26.4_Fabric) and [NeoForge 26.4.0](./NeoForge/Smart_Particles_26.4_NeoForge) target Minecraft 26.4 and Java 25. Both keep the 5,000-particle default and Smart Camera Culling enabled. See the [26.4 validation record](./docs/minecraft-26.4-port.md).
+
 ## Minecraft 26.3 port
 
 New standalone projects are available for [Fabric](./Fabric/Smart_Particles_26.3_Fabric) and [NeoForge](./NeoForge/Smart_Particles_26.3_NeoForge). Both passed local builds and development-client startup with the 26.2 particle/configuration logic unchanged. On September 18, 2026, the maintainer tested Fabric and NeoForge in game and confirmed that both passed. See the [26.3 validation record](./docs/minecraft-26.3-port.md).

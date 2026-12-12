@@ -4,6 +4,9 @@ All notable source, build, compatibility, validation, and performance changes ar
 
 ## Unreleased
 
+- Added Minecraft 26.4 support for Fabric and NeoForge. Updated particle count tracking and settings screen rendering for the new Minecraft APIs. Particle priorities, configuration files, and defaults remain unchanged.
+- Both loaders passed startup checks and maintainer gameplay testing on December 11, 2026.
+
 - Added standalone Minecraft 26.3 Fabric (1.16.0) and NeoForge (26.3.0) projects and a matching CI build matrix.
 - Preserved the 26.2 particle algorithm, configuration, and defaults byte-for-byte.
 - Adapted configuration links to the 26.3 URI APIs and updated NeoForge icon metadata.
