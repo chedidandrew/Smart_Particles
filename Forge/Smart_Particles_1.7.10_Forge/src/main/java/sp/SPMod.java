@@ -19,7 +19,7 @@ import java.util.*;
 public class SPMod {
     public static final String MODID = "smartparticles";
     public static final String NAME = "Smart Particles";
-    public static final String VERSION = "1.7.10";
+    public static final String VERSION = "7.10.10-Forge";
 
     private static final String[] FX_LAYERS_NAMES = new String[]{"field_78876_b", "fxLayers", "b"};
 
@@ -49,8 +49,11 @@ public class SPMod {
     }
 
     private void performCulling(Minecraft client) {
-        int limit = Math.max(0, SPConfig.particleLimit);
+        boolean enforceLimit = SPConfig.enableParticleLimit;
+        int limit = enforceLimit ? Math.max(0, SPConfig.particleLimit) : Integer.MAX_VALUE;
         boolean smartCulling = SPConfig.smartCameraCulling;
+
+        if (!enforceLimit && !smartCulling) return;
 
         List<EntityFX>[] fxLayers;
         try {
@@ -64,132 +67,103 @@ public class SPMod {
             return;
         }
 
-        // Guard compound operations on the particle lists.
         synchronized (client.effectRenderer) {
-
+            int total = 0;
+            for (List<EntityFX> layer : fxLayers) total += layer.size();
+            if (total == 0 || (!smartCulling && total <= limit)) return;
             if (limit == 0) {
-                for (List<EntityFX> layer : fxLayers) {
-                    if (!layer.isEmpty()) layer.clear();
-                }
+                for (List<EntityFX> layer : fxLayers) layer.clear();
                 return;
             }
 
-            if (!smartCulling) {
-                int total = 0;
-                for (List<EntityFX> layer : fxLayers) {
-                    total += layer.size();
-                }
-                if (total <= limit) return;
-            }
-
             EntityClientPlayerMP player = client.thePlayer;
+            Vec3 look = player.getLook(1.0F);
+            int mode = client.gameSettings.thirdPersonView;
+            double sign = mode == 2 ? -1 : 1;
+            double offset = mode == 0 ? 0 : 4;
+            double x = look.xCoord * sign, y = look.yCoord * sign, z = look.zCoord * sign;
+            double threshold = Math.cos(Math.toRadians(client.gameSettings.fovSetting / 2.0 + 30.0));
+            filter(fxLayers, total, limit, smartCulling, player.posX, player.posY, player.posZ,
+                    player.posX - x * offset, player.posY + player.getEyeHeight() - y * offset,
+                    player.posZ - z * offset, x, y, z, threshold * threshold);
+        }
+    }
 
-            Vec3 camPos = Vec3.createVectorHelper(
-                player.prevPosX + (player.posX - player.prevPosX),
-                player.prevPosY + (player.posY - player.prevPosY) + player.getEyeHeight(),
-                player.prevPosZ + (player.posZ - player.prevPosZ)
-            );
+    private EntityFX[] heapParticles = new EntityFX[0];
+    private double[] heapScores = new double[0];
+    private final Set<EntityFX> keep = Collections.newSetFromMap(new IdentityHashMap<EntityFX, Boolean>());
 
-            Vec3 camDir = player.getLook(1.0F);
+    // Botania r1.8-249 sends beacon wisps from world height towards the beacon.
+    // Their current position can be outside the view long before they become visible.
+    private static boolean isBotaniaWisp(EntityFX particle) {
+        return "vazkii.botania.client.fx.FXWisp".equals(particle.getClass().getName());
+    }
 
-            int viewMode = client.gameSettings.thirdPersonView;
-            if (viewMode > 0) {
-                double dist = 4.0;
-                if (viewMode == 2) {
-                    camDir.xCoord = -camDir.xCoord;
-                    camDir.yCoord = -camDir.yCoord;
-                    camDir.zCoord = -camDir.zCoord;
-                    camPos.xCoord -= camDir.xCoord * dist;
-                    camPos.yCoord -= camDir.yCoord * dist;
-                    camPos.zCoord -= camDir.zCoord * dist;
-                } else {
-                    camPos.xCoord -= camDir.xCoord * dist;
-                    camPos.yCoord -= camDir.yCoord * dist;
-                    camPos.zCoord -= camDir.zCoord * dist;
-                }
-            }
-
-            double fov = client.gameSettings.fovSetting;
-            double frustumThreshold = Math.cos(Math.toRadians((fov / 2.0) + 30.0));
-            double frustumPenalty = 1.0e10;
-
-            final double px = player.posX;
-            final double py = player.posY;
-            final double pz = player.posZ;
-
-            final EntityFX[] heapParticles = new EntityFX[limit];
-            final double[] heapScores = new double[limit];
-            int heapSize = 0;
-
-            // Snapshot each layer to avoid reading a live list that could change mid pass.
-            for (List<EntityFX> layer : fxLayers) {
-                EntityFX[] snapshot = layer.toArray(new EntityFX[0]);
-
-                for (EntityFX p : snapshot) {
+    private void filter(List<EntityFX>[] layers, int total, int limit, boolean smartCulling,
+                        double px, double py, double pz, double cx, double cy, double cz,
+                        double vx, double vy, double vz, double thresholdSq) {
+        // Only allocate for a limit that was actually exceeded, never for a disabled cap.
+        boolean select = total > limit;
+        if (select && heapParticles.length < limit) {
+            heapParticles = new EntityFX[limit];
+            heapScores = new double[limit];
+        }
+        int heapSize = 0;
+        try {
+            for (List<EntityFX> layer : layers) {
+                int write = 0;
+                int count = layer.size();
+                for (int i = 0; i < count; i++) {
+                    EntityFX p = layer.get(i);
                     if (p == null) continue;
-
-                    double pX = p.posX;
-                    double pY = p.posY;
-                    double pZ = p.posZ;
-
-                    double dx = pX - px;
-                    double dy = pY - py;
-                    double dz = pZ - pz;
+                    double dx = p.posX - px, dy = p.posY - py, dz = p.posZ - pz;
                     double distSq = dx * dx + dy * dy + dz * dz;
-
-                    boolean inFrustum = false;
-
-                    if (distSq <= 16.0) {
-                        inFrustum = true;
-                    } else {
-                        double ex = pX - camPos.xCoord;
-                        double ey = pY - camPos.yCoord;
-                        double ez = pZ - camPos.zCoord;
-
-                        double dot = ex * camDir.xCoord + ey * camDir.yCoord + ez * camDir.zCoord;
-
-                        if (dot > 0) {
-                            double eDistSq = ex * ex + ey * ey + ez * ez;
-                            if (dot * dot > frustumThreshold * frustumThreshold * eDistSq) {
-                                inFrustum = true;
-                            }
-                        }
+                    boolean visible = distSq <= 16.0;
+                    if (!visible) {
+                        double ex = p.posX - cx, ey = p.posY - cy, ez = p.posZ - cz;
+                        double dot = ex * vx + ey * vy + ez * vz;
+                        visible = dot > 0 && dot * dot > thresholdSq * (ex * ex + ey * ey + ez * ez);
                     }
-
-                    if (smartCulling && !inFrustum) continue;
-
-                    double score = distSq;
-                    if (!smartCulling && !inFrustum) {
-                        score += frustumPenalty;
+                    if (smartCulling && !visible && !isBotaniaWisp(p)) {
+                        p.setDead();
+                        continue;
                     }
-
+                    if (write != i) layer.set(write, p);
+                    write++;
+                    if (!select) continue;
+                    double score = distSq + (!smartCulling && !visible ? 1.0e10 : 0);
                     if (heapSize < limit) {
                         heapParticles[heapSize] = p;
                         heapScores[heapSize] = score;
-                        heapSiftUp(heapParticles, heapScores, heapSize);
-                        heapSize++;
+                        heapSiftUp(heapParticles, heapScores, heapSize++);
                     } else if (score < heapScores[0]) {
                         heapParticles[0] = p;
                         heapScores[0] = score;
                         heapSiftDown(heapParticles, heapScores, heapSize, 0);
                     }
                 }
+                if (write < count) layer.subList(write, count).clear();
             }
-
-            Set<EntityFX> keep = Collections.newSetFromMap(new IdentityHashMap<EntityFX, Boolean>());
-            for (int i = 0; i < heapSize; i++) {
-                keep.add(heapParticles[i]);
-            }
-
-            // Remove from live lists while still holding the same lock.
-            for (List<EntityFX> layer : fxLayers) {
-                for (int i = layer.size() - 1; i >= 0; i--) {
+            if (!select || heapSize < limit) return;
+            for (int i = 0; i < heapSize; i++) keep.add(heapParticles[i]);
+            for (List<EntityFX> layer : layers) {
+                int write = 0;
+                int count = layer.size();
+                for (int i = 0; i < count; i++) {
                     EntityFX p = layer.get(i);
-                    if (!keep.contains(p)) {
-                        layer.remove(i);
+                    if (keep.contains(p)) {
+                        if (write != i) layer.set(write, p);
+                        write++;
+                    } else {
                         p.setDead();
                     }
                 }
+                if (write < count) layer.subList(write, count).clear();
+            }
+        } finally {
+            if (heapSize > 0) {
+                Arrays.fill(heapParticles, 0, heapSize, null);
+                keep.clear();
             }
         }
     }
